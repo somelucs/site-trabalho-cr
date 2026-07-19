@@ -1,0 +1,34 @@
+<h2>Qualidade e cobertura dos dados</h2>
+<div class="kpis">
+  <div class="kpi"><b>{{ resumo.global.linhas_validas }}</b>
+    <span>pontos de GPS válidos</span></div>
+  <div class="kpi"><b>{{ resumo.global.viagens }}</b>
+    <span>viagens (trajetórias)</span></div>
+  <div class="kpi"><b>{{ resumo.global.taxis }}</b>
+    <span>táxis distintos</span></div>
+  <div class="kpi"><b>{{ resumo.global.celulas }}</b>
+    <span>células no grafo</span></div>
+  <div class="kpi"><b>{{ resumo.global.descartadas_timestamp }}</b>
+    <span>pontos descartados (fora do Porto / timestamp inválido)</span></div>
+</div>
+<table>
+  <tr><th>Canal de chamada</th><th>Pontos</th><th>Viagens</th>
+      <th>Táxis</th><th>Vel. média (km/h)</th>
+      <th>Participação (%)</th></tr>
+  {% for r in resumo.por_local %}
+  <tr><td>{{ r.canal }}</td><td>{{ r.pontos }}</td><td>{{ r.viagens }}</td>
+      <td>{{ r.taxis }}</td><td>{{ r.vel_media_kmh }}</td>
+      <td>{{ r.share_pct }}</td></tr>
+  {% endfor %}
+</table>
+<p class="aviso" style="margin-top:12px"><b>Cobertura:</b> o painel usa o
+<b>dataset inteiro</b> — {{ resumo.global.total_arquivo }} viagens lidas do
+arquivo, das quais {{ resumo.global.viagens }} têm trajetória válida dentro
+do Porto.</p>
+<p class="aviso" style="margin-top:12px">O PKDD registra trajetórias de táxis
+do Porto entre {{ resumo.global.periodo_inicio }} e
+{{ resumo.global.periodo_fim }}, com um ponto de GPS a cada 15&nbsp;s. Para
+ler o ciclo diário do trânsito, as viagens são colapsadas na <em>hora do
+dia</em> (cada faixa horária agrega o mesmo horário de todos os dias). A
+velocidade é <em>estimada</em> a partir do deslocamento entre pontos
+consecutivos — não é medida por odômetro.</p>

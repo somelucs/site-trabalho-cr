@@ -1,0 +1,249 @@
+{% extends 'base.html' %}
+{% block titulo %}Mapa · Táxis do Porto{% endblock %}
+{% block conteudo %}
+
+<section class="card" id="qualidade-card">
+  <div id="qualidade-conteudo">{% include 'qualidade.html' %}</div>
+</section>
+
+{% set rota_ativa = resultado and resultado.ok %}
+<section class="card rota-hero" id="rota" style="margin-top:16px">
+  <div class="rota-cabeca">
+    <div>
+      <span class="badge">Seção principal</span>
+      <h2>Rota mais rápida</h2>
+      <p class="desc" style="margin-top:.55rem">Menor tempo entre dois trechos
+      pelo algoritmo de <b>Dijkstra</b> sobre o grafo ponderado no tempo (peso
+      da aresta = tempo médio de travessia observado no intervalo escolhido). A
+      mesma origem e destino podem render rotas distintas em faixas horárias
+      diferentes — é o congestionamento reescrevendo o grafo. Ao calcular, o
+      <b>mapa geográfico abaixo passa a exibir apenas esta rota</b>.</p>
+    </div>
+    <div class="rota-ico" aria-hidden="true">🧭</div>
+  </div>
+
+  <form method="get" action="/#rota" class="form-rota" id="form-rota">
+    <div><label>Origem</label>
+      <select name="rota_origem">
+        {% for n in nos %}<option value="{{ n }}"
+          {% if sel.origem == n %}selected{% endif %}>{{ n }}</option>
+        {% endfor %}
+      </select></div>
+    <div><label>Destino</label>
+      <select name="rota_destino">
+        {% for n in nos %}<option value="{{ n }}"
+          {% if sel.destino == n %}selected{% endif %}>{{ n }}</option>
+        {% endfor %}
+      </select></div>
+    <div><label>Intervalo</label>
+      <select name="rota_bucket">
+        <option value="TUDO">Janela completa</option>
+        {% for iso, rotulo in buckets %}<option value="{{ iso }}"
+          {% if sel.bucket == iso %}selected{% endif %}>{{ rotulo }}</option>
+        {% endfor %}
+      </select></div>
+    <div><button type="submit">Calcular rota</button></div>
+  </form>
+
+  <div id="rota-saida">
+    {% if resultado %}
+      {% if resultado.ok %}
+        <div class="rota-resultado">
+          <div class="kpis">
+            <div class="kpi"><b>{{ resultado.minutos }} min</b>
+              <span>tempo estimado ({{ resultado.segundos }} s)</span></div>
+            <div class="kpi"><b>{{ resultado.hops }}</b>
+              <span>trechos percorridos</span></div>
+            <div class="kpi"><b>{{ resultado.distancia_km }} km</b>
+              <span>distância aproximada</span></div>
+            {% if resultado.vel_media_kmh is not none %}
+            <div class="kpi"><b>{{ resultado.vel_media_kmh }} km/h</b>
+              <span>velocidade média implícita</span></div>
+            {% endif %}
+          </div>
+          <label style="margin-top:8px">Trajeto (trecho a trecho)</label>
+          <div class="rota-chips">
+            {% for n in resultado.caminho %}
+              {% set cls = 'ini' if loop.first else ('fim' if loop.last else '') %}
+              <span class="chip {{ cls }}">{{ n }}</span>
+              {% if not loop.last %}<span class="sep">→</span>{% endif %}
+            {% endfor %}
+          </div>
+          {% if resultado.gargalo %}
+          <p class="desc">Gargalo do trajeto:
+            <b>{{ resultado.gargalo.no_a }} → {{ resultado.gargalo.no_b }}</b>
+            concentra {{ resultado.gargalo.tempo_s }} s de travessia
+            ({{ (100 * resultado.gargalo.tempo_s / resultado.segundos)
+                | round | int }}% do tempo total), com
+            {{ resultado.gargalo.volume }} passagens observadas.</p>
+          {% endif %}
+          <p class="rota-nota">🗺️ O mapa abaixo foi atualizado para mostrar
+          <b>apenas esta rota</b>. <a href="#mapa-sec">ver no mapa ↓</a></p>
+        </div>
+      {% else %}
+        <p class="rota-erro">{{ resultado.msg }}</p>
+      {% endif %}
+    {% endif %}
+  </div>
+</section>
+
+<section class="card" style="margin-top:16px" id="mapa-sec">
+  <div class="mapa-head">
+    <h2 id="mapa-titulo" style="margin:0">{{ 'Mapa geográfico — rota destacada'
+      if rota_ativa else 'Mapa geográfico — grafo sobre as ruas reais' }}</h2>
+    <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
+      <label class="switch-reto" title="Desenha as arestas como linhas retas
+        entre os nós, ignorando a forma das ruas">
+        <input type="checkbox" id="reto-toggle"> Arestas retas</label>
+      <a href="/" class="mapa-reset" id="mapa-reset"
+         style="display:{{ 'inline-block' if rota_ativa else 'none' }}"
+         >↺ ver mapa completo</a>
+    </div>
+  </div>
+  <p class="desc" id="mapa-desc">{% if rota_ativa %}Exibindo apenas a rota mais
+  rápida calculada. A cor de cada trecho indica o tempo de travessia (ciano
+  rápido → vermelho lento); passe o mouse sobre um trecho para ver o tempo e o
+  volume observados.{% else %}Cor = velocidade média (vermelho lento → ciano
+  rápido); espessura = volume de passagens na aresta. Use o controle de camadas
+  para alternar entre o agregado do dia, cada faixa horária de
+  {{ '%d'|format(bucket_min) }} minutos e o fluxo de despacho central.{% endif %}</p>
+  <iframe id="mapa-frame" src="{{ mapa_src }}" loading="lazy"
+    title="Mapa do tráfego"></iframe>
+</section>
+
+{% endblock %}
+
+{% block scripts %}
+<script>
+const $ = id => document.getElementById(id);
+const formRota = $('form-rota');
+const saida = $('rota-saida');
+const frame = $('mapa-frame');
+const btnReset = $('mapa-reset');
+const retoToggle = $('reto-toggle');
+
+// Estado do mapa: rota ativa (string de params, ou null = mapa completo) e
+// se as arestas estão em modo reto (linhas retas, sem seguir as ruas).
+let rotaParams = null;
+let retoAtivo = false;
+(function initRotaParams(){
+  const src = frame.getAttribute('src') || '';
+  const i = src.indexOf('/mapa/rota?');
+  if(i >= 0){ rotaParams = src.slice(i + '/mapa/rota?'.length); }
+})();
+
+function mapaSrcBase(){ return retoAtivo ? '/mapa?reto=1' : '/mapa'; }
+function mapaSrcRota(params){
+  return '/mapa/rota?' + params + (retoAtivo ? '&reto=1' : '');
+}
+function recarregarMapaAtual(){
+  const base = rotaParams ? mapaSrcRota(rotaParams) : mapaSrcBase();
+  // Cache-buster para o iframe recarregar mesmo quando a URL não muda.
+  frame.src = base + (base.indexOf('?') >= 0 ? '&' : '?') + '_=' + Date.now();
+}
+
+function esc(s){
+  return String(s).replace(/[&<>"]/g, c =>
+    ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+}
+
+function chips(caminho){
+  return caminho.map((n, i) => {
+    const cls = i === 0 ? 'ini' : (i === caminho.length - 1 ? 'fim' : '');
+    const sep = i < caminho.length - 1 ? '<span class="sep">→</span>' : '';
+    return '<span class="chip ' + cls + '">' + esc(n) + '</span>' + sep;
+  }).join('');
+}
+
+function kpi(v, s){
+  return '<div class="kpi"><b>' + v + '</b><span>' + s + '</span></div>';
+}
+
+function renderResultado(r){
+  if(!r){ saida.innerHTML = ''; return; }
+  if(!r.ok){
+    saida.innerHTML = '<p class="rota-erro">' +
+      esc(r.msg || 'Sem rota.') + '</p>';
+    return;
+  }
+  let kpis = '<div class="kpis">' +
+    kpi(r.minutos + ' min', 'tempo estimado (' + r.segundos + ' s)') +
+    kpi(r.hops, 'trechos percorridos') +
+    kpi(r.distancia_km + ' km', 'distância aproximada') +
+    (r.vel_media_kmh != null
+      ? kpi(r.vel_media_kmh + ' km/h', 'velocidade média implícita') : '') +
+    '</div>';
+  let gargalo = '';
+  if(r.gargalo && r.segundos > 0){
+    const pct = Math.round(100 * r.gargalo.tempo_s / r.segundos);
+    gargalo = '<p class="desc">Gargalo do trajeto: <b>' +
+      esc(r.gargalo.no_a) + ' → ' + esc(r.gargalo.no_b) + '</b> concentra ' +
+      r.gargalo.tempo_s + ' s de travessia (' + pct +
+      '% do tempo total), com ' + r.gargalo.volume +
+      ' passagens observadas.</p>';
+  }
+  saida.innerHTML = '<div class="rota-resultado">' + kpis +
+    '<label style="margin-top:8px">Trajeto (trecho a trecho)</label>' +
+    '<div class="rota-chips">' + chips(r.caminho) + '</div>' + gargalo +
+    '<p class="rota-nota">🗺️ O mapa abaixo foi atualizado para mostrar ' +
+    '<b>apenas esta rota</b>. <a href="#mapa-sec">ver no mapa ↓</a></p></div>';
+}
+
+const DESC_COMPLETO = 'Cor = velocidade média (vermelho lento → ciano ' +
+  'rápido); espessura = volume de passagens na aresta. Use o controle de ' +
+  'camadas para alternar entre o agregado do dia, cada faixa horária de ' +
+  '{{ '%d'|format(bucket_min) }} minutos e o fluxo de despacho central.';
+const DESC_ROTA = 'Exibindo apenas a rota mais rápida calculada. A cor de ' +
+  'cada trecho indica o tempo de travessia (ciano rápido → vermelho lento); ' +
+  'passe o mouse sobre um trecho para ver o tempo e o volume observados.';
+
+function ajustarMapa(ativa){
+  btnReset.style.display = ativa ? 'inline-block' : 'none';
+  $('mapa-titulo').textContent = ativa
+    ? 'Mapa geográfico — rota destacada'
+    : 'Mapa geográfico — grafo sobre as ruas reais';
+  $('mapa-desc').textContent = ativa ? DESC_ROTA : DESC_COMPLETO;
+}
+
+formRota.addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const params = new URLSearchParams(new FormData(formRota)).toString();
+  saida.innerHTML =
+    '<p class="rota-carregando">Calculando a rota mais rápida…</p>';
+  history.replaceState(null, '', '/?' + params + '#rota');
+  try{
+    const resp = await fetch('/api/rota?' + params);
+    const j = await resp.json();
+    renderResultado(j);
+    if(j.ok){
+      rotaParams = params;
+      frame.src = mapaSrcRota(params);
+      ajustarMapa(true);
+      $('mapa-sec').scrollIntoView({behavior:'smooth', block:'start'});
+    }else{
+      rotaParams = null;
+      frame.src = mapaSrcBase();
+      ajustarMapa(false);
+    }
+  }catch(e){
+    saida.innerHTML =
+      '<p class="rota-erro">Falha de rede ao calcular a rota.</p>';
+  }
+});
+
+btnReset.addEventListener('click', (ev) => {
+  ev.preventDefault();
+  rotaParams = null;
+  frame.src = mapaSrcBase();
+  ajustarMapa(false);
+  saida.innerHTML = '';
+  history.replaceState(null, '', '/');
+});
+
+// Toggle "arestas retas": recarrega o mapa (completo ou de rota) no modo reto.
+retoToggle.addEventListener('change', () => {
+  retoAtivo = retoToggle.checked;
+  recarregarMapaAtual();
+});
+</script>
+{% endblock %}
